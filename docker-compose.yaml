@@ -1,6 +1,26 @@
 version: '3.8'
 
 services:
+  crm_db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: crm_db
+      POSTGRES_USER: crm_user
+      POSTGRES_PASSWORD: crm_password
+    volumes:
+      - ./crm-db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5434:5432"
+  telemetry_db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: telemetry_db
+      POSTGRES_USER: telemetry_user
+      POSTGRES_PASSWORD: telemetry_password
+    volumes:
+      - ./telemetry-db/init:/docker-entrypoint-initdb.d:ro
+    ports:
+      - "5435:5432"
   keycloak_db:
     image: postgres:14
     environment:
@@ -40,3 +60,118 @@ services:
       REACT_APP_KEYCLOAK_URL: http://localhost:8080
       REACT_APP_KEYCLOAK_REALM: reports-realm
       REACT_APP_KEYCLOAK_CLIENT_ID: reports-frontend
+    depends_on:
+      - reports_api
+  reports_api:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: 8000
+      CORS_ORIGIN: http://localhost:3000
+      KEYCLOAK_ISSUER: http://localhost:8080/realms/reports-realm
+      KEYCLOAK_JWKS_URI: http://keycloak:8080/realms/reports-realm/protocol/openid-connect/certs
+      REPORT_USER_ID_CLAIM: preferred_username
+      REPORT_ALLOWED_ROLES: prothetic_user
+      CLICKHOUSE_URL: http://clickhouse:8123
+      CLICKHOUSE_USER: reports_api
+      CLICKHOUSE_PASSWORD: bionicpro_reports_password
+      CLICKHOUSE_DATABASE: bionicpro
+    depends_on:
+      - keycloak
+      - clickhouse
+  clickhouse:
+    image: clickhouse/clickhouse-server:24.8
+    ports:
+      - "8123:8123"
+      - "9000:9000"
+    volumes:
+      - ./clickhouse-data:/var/lib/clickhouse
+      - ./clickhouse/users.d/reports-api-user.xml:/etc/clickhouse-server/users.d/reports-api-user.xml:ro
+  airflow_db:
+    image: postgres:14
+    environment:
+      POSTGRES_DB: airflow
+      POSTGRES_USER: airflow
+      POSTGRES_PASSWORD: airflow
+    volumes:
+      - ./airflow-db-data:/var/lib/postgresql/data
+  airflow-init:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    depends_on:
+      - airflow_db
+      - clickhouse
+      - crm_db
+      - telemetry_db
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow_db:5432/airflow
+      AIRFLOW__WEBSERVER__SECRET_KEY: bionicpro_airflow_local_secret_key
+      _AIRFLOW_WWW_USER_USERNAME: airflow
+      _AIRFLOW_WWW_USER_PASSWORD: airflow
+      CRM_DB_DSN: postgresql://crm_user:crm_password@crm_db:5432/crm_db
+      TELEMETRY_DB_DSN: postgresql://telemetry_user:telemetry_password@telemetry_db:5432/telemetry_db
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 9000
+      CLICKHOUSE_USER: reports_api
+      CLICKHOUSE_PASSWORD: bionicpro_reports_password
+      REPORT_OLAP_DATABASE: bionicpro
+      REPORT_MART_LOOKBACK_DAYS: 1
+    volumes:
+      - ./dags:/opt/airflow/dags
+    command: >
+      bash -c "airflow db migrate &&
+      airflow users create --username airflow --password airflow --firstname Airflow --lastname Admin --role Admin --email airflow@example.com || true"
+  airflow-webserver:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow_db:5432/airflow
+      AIRFLOW__WEBSERVER__SECRET_KEY: bionicpro_airflow_local_secret_key
+      CRM_DB_DSN: postgresql://crm_user:crm_password@crm_db:5432/crm_db
+      TELEMETRY_DB_DSN: postgresql://telemetry_user:telemetry_password@telemetry_db:5432/telemetry_db
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 9000
+      CLICKHOUSE_USER: reports_api
+      CLICKHOUSE_PASSWORD: bionicpro_reports_password
+      REPORT_OLAP_DATABASE: bionicpro
+      REPORT_MART_LOOKBACK_DAYS: 1
+    volumes:
+      - ./dags:/opt/airflow/dags
+    ports:
+      - "8081:8080"
+    command: webserver
+  airflow-scheduler:
+    build:
+      context: .
+      dockerfile: airflow/Dockerfile
+    depends_on:
+      airflow-init:
+        condition: service_completed_successfully
+    environment:
+      AIRFLOW__CORE__EXECUTOR: LocalExecutor
+      AIRFLOW__CORE__LOAD_EXAMPLES: "false"
+      AIRFLOW__DATABASE__SQL_ALCHEMY_CONN: postgresql+psycopg2://airflow:airflow@airflow_db:5432/airflow
+      AIRFLOW__WEBSERVER__SECRET_KEY: bionicpro_airflow_local_secret_key
+      CRM_DB_DSN: postgresql://crm_user:crm_password@crm_db:5432/crm_db
+      TELEMETRY_DB_DSN: postgresql://telemetry_user:telemetry_password@telemetry_db:5432/telemetry_db
+      CLICKHOUSE_HOST: clickhouse
+      CLICKHOUSE_PORT: 9000
+      CLICKHOUSE_USER: reports_api
+      CLICKHOUSE_PASSWORD: bionicpro_reports_password
+      REPORT_OLAP_DATABASE: bionicpro
+      REPORT_MART_LOOKBACK_DAYS: 1
+    volumes:
+      - ./dags:/opt/airflow/dags
+    command: scheduler
