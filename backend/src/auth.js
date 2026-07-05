@@ -35,6 +35,23 @@ export function assertSelfAccess(authenticatedUserId, requestedUserId) {
   return authenticatedUserId;
 }
 
+export function hasAnyRealmRole(claims, allowedRoles) {
+  const roles = claims.realm_access?.roles;
+  if (!Array.isArray(roles)) {
+    return false;
+  }
+
+  return allowedRoles.some((role) => roles.includes(role));
+}
+
+export function assertReportRole(claims, allowedRoles = config.reportAllowedRoles) {
+  if (!hasAnyRealmRole(claims, allowedRoles)) {
+    const error = new Error('User does not have access to reports');
+    error.statusCode = 403;
+    throw error;
+  }
+}
+
 export async function authenticateRequest(req, _res, next) {
   try {
     const token = extractBearerToken(req.headers.authorization);
@@ -47,6 +64,8 @@ export async function authenticateRequest(req, _res, next) {
     const { payload } = await jwtVerify(token, jwks, {
       issuer: config.keycloakIssuer,
     });
+
+    assertReportRole(payload);
 
     req.auth = {
       claims: payload,

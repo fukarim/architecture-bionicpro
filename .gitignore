@@ -3,3 +3,4 @@
 .idea
 /backend/node_modules
 /clickhouse-data
+/airflow-db-data

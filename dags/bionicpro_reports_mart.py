@@ -326,8 +326,14 @@ def bionicpro_reports_mart() -> None:
                 countIf(t.error_code IS NOT NULL AND t.error_code != '') AS error_events,
                 max(t.event_time) AS last_event_at,
                 now() AS mart_updated_at
-            FROM {_olap_table("stg_telemetry_events")} AS t
-            ANY INNER JOIN {_olap_table("stg_crm_clients")} FINAL AS c
+            FROM (
+                SELECT *
+                FROM {_olap_table("stg_telemetry_events")} FINAL
+            ) AS t
+            ANY INNER JOIN (
+                SELECT *
+                FROM {_olap_table("stg_crm_clients")} FINAL
+            ) AS c
                 ON c.prosthesis_id = t.prosthesis_id
             WHERE t.event_time >= toDateTime(%(report_window_start)s)
               AND t.event_time < toDateTime(%(interval_end)s)
